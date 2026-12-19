@@ -1,0 +1,19 @@
+// Bypass the stale local proxy (127.0.0.1:7890) configured in ~/.gradle/gradle.properties.
+// The proxy process is not running, so Kotlin/Native dependency downloads fail with
+// "Connection refused". Direct network access works, so clear the proxy JVM properties
+// before any task runs.
+System.clearProperty("http.proxyHost")
+System.clearProperty("http.proxyPort")
+System.clearProperty("http.proxyUser")
+System.clearProperty("http.proxyPassword")
+System.clearProperty("https.proxyHost")
+System.clearProperty("https.proxyPort")
+System.clearProperty("https.proxyUser")
+System.clearProperty("https.proxyPassword")
+System.clearProperty("http.nonProxyHosts")
+System.clearProperty("socksProxyHost")
+System.clearProperty("socksProxyPort")
+
+gradle.taskGraph.whenReady {
+    println "[noproxy] https.proxyHost = ${System.getProperty('https.proxyHost')}"
+}

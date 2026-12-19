@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>KMP文件传输</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <!-- Compose Multiplatform: 允许在 Promotion 高刷屏上以高帧率渲染 -->
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key>
+        <false/>
+    </dict>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+    <!-- 网络权限：局域网文件传输 -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
+    <!-- 本地网络权限：UDP 广播发现设备 -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>KMP文件传输需要访问本地网络以发现和连接其他设备</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_kmpft._tcp</string>
+        <string>_kmpft._udp</string>
+    </array>
+    <!-- 照片库权限：选择图片文件传输 -->
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>KMP文件传输需要访问照片库以选择图片文件进行传输</string>
+    <!-- 语音输入权限：智能模式麦克风录音 + 语音识别 -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>智能模式需要使用麦克风录制语音指令</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>智能模式需要将语音转换为文字以填入输入框</string>
+    <!-- 文件访问权限 -->
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <!-- 后台模式：保持文件接收服务运行 -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>fetch</string>
+    </array>
+</dict>
+</plist>

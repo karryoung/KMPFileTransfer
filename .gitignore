@@ -1,0 +1,25 @@
+# Gradle / build outputs
+build/
+**/build/
+.gradle/
+.kotlin/
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+
+# Local environment / signing
+local.properties
+*.keystore
+*.jks
+*.p12
+
+# Packaging artifacts
+*.apk
+*.aab
+*.ipa
+*.dmg
+*.pkg
+*.msi
+*.exe

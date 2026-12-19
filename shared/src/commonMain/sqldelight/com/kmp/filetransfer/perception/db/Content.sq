@@ -1,0 +1,48 @@
+CREATE TABLE contentItem (
+    path TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ocrText TEXT NOT NULL DEFAULT '',
+    docText TEXT NOT NULL DEFAULT '',
+    embedding BLOB,
+    updatedAt INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX contentItem_kind_mtime ON contentItem(kind, mtime);
+
+CREATE TABLE contentLabel (
+    itemPath TEXT NOT NULL,
+    label TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (itemPath, label),
+    FOREIGN KEY (itemPath) REFERENCES contentItem(path) ON DELETE CASCADE
+);
+
+CREATE INDEX contentLabel_label ON contentLabel(label);
+
+selectAll:
+SELECT * FROM contentItem ORDER BY mtime DESC, path ASC;
+
+selectAllLabels:
+SELECT * FROM contentLabel ORDER BY itemPath ASC, position ASC;
+
+upsertItem:
+INSERT OR REPLACE INTO contentItem(path, name, size, mtime, kind, ocrText, docText, embedding, updatedAt)
+VALUES (:path, :name, :size, :mtime, :kind, :ocrText, :docText, :embedding, :updatedAt);
+
+deleteLabelsForItem:
+DELETE FROM contentLabel WHERE itemPath = :itemPath;
+
+insertLabel:
+INSERT OR IGNORE INTO contentLabel(itemPath, label, position) VALUES (:itemPath, :label, :position);
+
+deleteItem:
+DELETE FROM contentItem WHERE path = :path;
+
+deleteAllLabels:
+DELETE FROM contentLabel;
+
+deleteAllItems:
+DELETE FROM contentItem;
