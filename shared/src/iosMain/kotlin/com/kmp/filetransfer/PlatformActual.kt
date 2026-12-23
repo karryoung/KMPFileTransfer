@@ -9,6 +9,7 @@ import kotlinx.cinterop.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import platform.Foundation.*
+import platform.UIKit.UIDevice
 import platform.posix.*
 // socket/sockaddr_in 位于 posix 包，而 inet_pton/ifaddrs 仅存在于 darwin 包，需要分别导入
 import platform.darwin.freeifaddrs
@@ -71,14 +72,16 @@ actual class FileSender actual constructor() {
             memScoped {
                 // 创建 TCP Socket
                 val sockFd = socket(AF_INET, SOCK_STREAM, 0)
-                if (sockFd < 0) throw Exception("Failed to create socket")
+                if (sockFd < 0) throw Exception("创建 socket 失败（${errnoMessage()}）")
 
                 try {
                     // 配置目标地址
                     val serverAddr = alloc<sockaddr_in>()
                     serverAddr.sin_family = AF_INET.toUByte()
                     serverAddr.sin_port = targetPort.toNetworkUShort()
-                    inet_pton(AF_INET, targetIp, serverAddr.sin_addr.ptr)
+                    if (inet_pton(AF_INET, targetIp, serverAddr.sin_addr.ptr) != 1) {
+                        throw Exception("目标地址无效: $targetIp")
+                    }
 
                     // 连接到目标设备
                     val connectResult = connect(
@@ -86,31 +89,22 @@ actual class FileSender actual constructor() {
                         serverAddr.ptr.reinterpret(),
                         sizeOf<sockaddr_in>().toUInt()
                     )
-                    if (connectResult < 0) throw Exception("Failed to connect to $targetIp:$targetPort")
-
-                    // 发送文件头
-                    headerBytes.usePinned { pinned ->
-                        send(sockFd, pinned.addressOf(0), headerBytes.size.toULong(), 0)
+                    if (connectResult < 0) {
+                        throw Exception("无法连接 $targetIp:$targetPort（${errnoMessage()}）")
                     }
 
-                    // 分块发送文件数据
+                    // 发送文件头（send 可能部分写入，循环发送直到写完）
+                    sendAll(sockFd, headerBytes)
+
+                    // 分块发送文件数据（每块 8KB）
                     val bufferSize = 8192
-                    var sentBytes = 0L
                     var offset = 0
 
                     while (offset < fileData.size) {
                         val end = minOf(offset + bufferSize, fileData.size)
-                        val chunkSize = end - offset
-
-                        // 将 chunk 拷贝到临时缓冲区发送
-                        val chunk = fileData.copyOfRange(offset, end)
-                        chunk.usePinned { pinned ->
-                            send(sockFd, pinned.addressOf(0), chunk.size.toULong(), 0)
-                        }
-
-                        sentBytes += chunkSize
+                        sendAll(sockFd, fileData, offset, end - offset)
                         offset = end
-                        onProgress(sentBytes.toFloat() / fileData.size)
+                        onProgress(offset.toFloat() / fileData.size)
                     }
                 } finally {
                     close(sockFd)
@@ -144,7 +138,10 @@ actual class FileServer actual constructor(
      * 2. setsockopt() 设置端口复用
      * 3. bind() 绑定到指定端口
      * 4. listen() 开始监听
-     * 5. accept() 循环接受连接
+     * 5. accept() 循环接受连接（每个连接交给独立线程处理，与 Android 端对齐）
+     *
+     * 与 Android 的 ServerSocket 行为对齐：创建/绑定/监听失败时抛出带 errno 说明的异常，
+     * 由上层（AppViewModel.startServer）回退「服务器未启动」并提示原因，而不是静默失败。
      */
     actual suspend fun start() {
         if (running) return
@@ -152,37 +149,58 @@ actual class FileServer actual constructor(
         isRunning = true
 
         withContext(Dispatchers.Default) {
-            memScoped {
-                serverFd = socket(AF_INET, SOCK_STREAM, 0)
-                if (serverFd < 0) {
-                    running = false; isRunning = false; return@withContext
+            try {
+                memScoped {
+                    serverFd = socket(AF_INET, SOCK_STREAM, 0)
+                    if (serverFd < 0) {
+                        throw Exception("创建 socket 失败（${errnoMessage()}）")
+                    }
+
+                    val optVal = alloc<IntVar>()
+                    optVal.value = 1
+                    setsockopt(serverFd, SOL_SOCKET, SO_REUSEADDR, optVal.ptr, sizeOf<IntVar>().toUInt())
+
+                    val serverAddr = alloc<sockaddr_in>()
+                    serverAddr.sin_family = AF_INET.toUByte()
+                    serverAddr.sin_port = port.toNetworkUShort()
+                    serverAddr.sin_addr.s_addr = INADDR_ANY.toBigEndian()
+
+                    val bindResult = bind(
+                        serverFd,
+                        serverAddr.ptr.reinterpret(),
+                        sizeOf<sockaddr_in>().toUInt()
+                    )
+                    if (bindResult < 0) {
+                        throw Exception("绑定端口 $port 失败（${errnoMessage()}）")
+                    }
+
+                    val listenResult = listen(serverFd, 8)
+                    if (listenResult < 0) {
+                        throw Exception("监听端口 $port 失败（${errnoMessage()}）")
+                    }
+                    iosLog("[FileServer] 开始在 TCP $port 上监听")
+
+                    while (running) {
+                        val clientFd = accept(serverFd, null, null)
+                        if (clientFd < 0) {
+                            if (!running) break
+                            val err = errno
+                            if (err == EINTR) continue
+                            // 非致命错误（如临时资源不足）：短暂退避后继续，避免空转占满 CPU
+                            iosLog("[FileServer] accept 失败（${errnoMessage(err)}），稍后重试")
+                            usleep(100_000u)
+                            continue
+                        }
+                        // 每个连接独立线程处理，避免慢客户端阻塞后续连接（对齐 Android）
+                        NSThread.detachNewThreadWithBlock { handleClient(clientFd) }
+                    }
                 }
-
-                val optVal = alloc<IntVar>()
-                optVal.value = 1
-                setsockopt(serverFd, SOL_SOCKET, SO_REUSEADDR, optVal.ptr, sizeOf<IntVar>().toUInt())
-
-                val serverAddr = alloc<sockaddr_in>()
-                serverAddr.sin_family = AF_INET.toUByte()
-                serverAddr.sin_port = port.toNetworkUShort()
-                serverAddr.sin_addr.s_addr = INADDR_ANY.toBigEndian()
-
-                val bindResult = bind(
-                    serverFd,
-                    serverAddr.ptr.reinterpret(),
-                    sizeOf<sockaddr_in>().toUInt()
-                )
-                if (bindResult < 0) {
-                    close(serverFd); running = false; isRunning = false; return@withContext
-                }
-
-                listen(serverFd, 5)
-
-                while (running) {
-                    val clientFd = accept(serverFd, null, null)
-                    if (clientFd < 0) { if (running) continue; break }
-                    handleClient(clientFd)
-                }
+            } catch (e: Exception) {
+                running = false
+                isRunning = false
+                if (serverFd >= 0) { close(serverFd); serverFd = -1 }
+                iosLog("[FileServer] 启动失败: ${e.message}")
+                throw e
             }
         }
     }
@@ -237,6 +255,7 @@ actual class FileServer actual constructor(
                     onFileReceived(saved)
                 }
             } catch (e: Exception) {
+                iosLog("[FileServer] 处理连接失败: ${e.message}")
                 close(clientFd)
             }
         }
@@ -278,12 +297,16 @@ actual class PeerDiscovery actual constructor(
             NSThread.detachNewThreadWithBlock {
                 memScoped {
                     broadcastFd = socket(AF_INET, SOCK_DGRAM, 0)
-                    if (broadcastFd < 0) return@detachNewThreadWithBlock
+                    if (broadcastFd < 0) {
+                        iosLog("[PeerDiscovery] 创建广播 socket 失败（${errnoMessage()}）")
+                        return@detachNewThreadWithBlock
+                    }
 
                     val broadcast = alloc<IntVar>()
                     broadcast.value = 1
                     setsockopt(broadcastFd, SOL_SOCKET, SO_BROADCAST, broadcast.ptr, sizeOf<IntVar>().toUInt())
 
+                    var loggedSendError = false
                     while (running) {
                         val message = "PEER|$deviceName|$localIp|$localPort"
                         val data = message.encodeToByteArray()
@@ -293,12 +316,21 @@ actual class PeerDiscovery actual constructor(
                         destAddr.sin_port = BROADCAST_PORT.toNetworkUShort()
                         destAddr.sin_addr.s_addr = INADDR_BROADCAST.toBigEndian()
 
-                        data.usePinned { pinned ->
+                        val sent = data.usePinned { pinned ->
                             sendto(
                                 broadcastFd, pinned.addressOf(0), data.size.toULong(), 0,
                                 destAddr.ptr.reinterpret(),
                                 sizeOf<sockaddr_in>().toUInt()
                             )
+                        }
+                        if (sent < 0) {
+                            // 失败只打印一次，避免每 3 秒刷屏；恢复后重置
+                            if (!loggedSendError) {
+                                iosLog("[PeerDiscovery] 广播发送失败（${errnoMessage()}）")
+                                loggedSendError = true
+                            }
+                        } else {
+                            loggedSendError = false
                         }
 
                         NSThread.sleepForTimeInterval(BROADCAST_INTERVAL_MS / 1000.0)
@@ -310,7 +342,10 @@ actual class PeerDiscovery actual constructor(
             NSThread.detachNewThreadWithBlock {
                 memScoped {
                     listenFd = socket(AF_INET, SOCK_DGRAM, 0)
-                    if (listenFd < 0) return@detachNewThreadWithBlock
+                    if (listenFd < 0) {
+                        iosLog("[PeerDiscovery] 创建监听 socket 失败（${errnoMessage()}）")
+                        return@detachNewThreadWithBlock
+                    }
 
                     val optVal = alloc<IntVar>()
                     optVal.value = 1
@@ -320,7 +355,14 @@ actual class PeerDiscovery actual constructor(
                     listenAddr.sin_family = AF_INET.toUByte()
                     listenAddr.sin_port = BROADCAST_PORT.toNetworkUShort()
                     listenAddr.sin_addr.s_addr = INADDR_ANY.toBigEndian()
-                    bind(listenFd, listenAddr.ptr.reinterpret(), sizeOf<sockaddr_in>().toUInt())
+                    val bindResult = bind(listenFd, listenAddr.ptr.reinterpret(), sizeOf<sockaddr_in>().toUInt())
+                    if (bindResult < 0) {
+                        iosLog("[PeerDiscovery] 绑定 UDP $BROADCAST_PORT 失败（${errnoMessage()}）")
+                        close(listenFd)
+                        listenFd = -1
+                        return@detachNewThreadWithBlock
+                    }
+                    iosLog("[PeerDiscovery] 开始在 UDP $BROADCAST_PORT 上监听")
 
                     val buffer = allocArray<UByteVar>(1024)
                     while (running) {
@@ -340,6 +382,12 @@ actual class PeerDiscovery actual constructor(
                                     onPeerDiscovered(peer)
                                 }
                             }
+                        } else if (bytesRead < 0) {
+                            val err = errno
+                            if (err == EINTR) continue
+                            if (!running) break
+                            iosLog("[PeerDiscovery] 监听 socket 接收失败（${errnoMessage(err)}），退出监听")
+                            break
                         }
                     }
                 }
@@ -349,8 +397,8 @@ actual class PeerDiscovery actual constructor(
 
     actual fun stop() {
         running = false
-        if (broadcastFd >= 0) close(broadcastFd)
-        if (listenFd >= 0) close(listenFd)
+        if (broadcastFd >= 0) { close(broadcastFd); broadcastFd = -1 }
+        if (listenFd >= 0) { close(listenFd); listenFd = -1 }
     }
 
     actual fun getDiscoveredPeers(): List<DevicePeer> = discoveredPeers.values.toList()
@@ -492,8 +540,22 @@ actual class PlatformFileManager actual constructor() {
         return "$documentsPath/KMPFileTransfer"
     }
 
-    actual fun getDeviceName(): String = NSProcessInfo.processInfo.hostName
+    /**
+     * 设备名称：对齐 Android 的 Build.MODEL（用户可见的设备名），而不是 hostName（"xxx.local"）。
+     * 取不到时回退 hostName。
+     */
+    actual fun getDeviceName(): String {
+        val deviceName = runCatching { UIDevice.currentDevice.name }.getOrNull()
+        if (!deviceName.isNullOrBlank()) return deviceName
+        iosLog("[PlatformFileManager] UIDevice.name 不可用（$deviceName），回退 hostName")
+        return NSProcessInfo.processInfo.hostName
+    }
 
+    /**
+     * 获取本机局域网 IPv4 地址：
+     * 优先取 Wi-Fi 网卡 en0 上的地址；跳过回环（127.*）和链路本地自动地址（169.254.*），
+     * 避免误选 utun/awdl 等虚拟网卡的地址。
+     */
     actual fun getLocalIpAddress(): String {
         return try {
             memScoped {
@@ -501,7 +563,8 @@ actual class PlatformFileManager actual constructor() {
                 if (getifaddrs(ifaddrVar.ptr) != 0) return@memScoped "127.0.0.1"
 
                 var current: CPointer<ifaddrs>? = ifaddrVar.value
-                var result: String? = null
+                var preferred: String? = null   // en0（Wi-Fi）上的地址
+                var fallback: String? = null    // 其他网卡的可用地址
                 while (current != null) {
                     val iface = current.pointed
                     val addrPtr = iface.ifa_addr
@@ -509,13 +572,21 @@ actual class PlatformFileManager actual constructor() {
                         val addrStr = allocArray<ByteVar>(INET6_ADDRSTRLEN_BYTES)
                         val sinAddr = addrPtr.reinterpret<sockaddr_in>().pointed.sin_addr
                         inet_ntop(AF_INET, sinAddr.ptr, addrStr, INET6_ADDRSTRLEN_BYTES.toUInt())
-                        val name = addrStr.toKString()
-                        if (name != "127.0.0.1") { result = name; break }
+                        val ip = addrStr.toKString()
+                        val isUsable = !ip.startsWith("127.") && !ip.startsWith("169.254.")
+                        if (isUsable) {
+                            val ifaceName = iface.ifa_name?.toKString().orEmpty()
+                            if (ifaceName == "en0") {
+                                preferred = ip
+                            } else if (fallback == null) {
+                                fallback = ip
+                            }
+                        }
                     }
                     current = iface.ifa_next
                 }
                 freeifaddrs(ifaddrVar.value)
-                result ?: "127.0.0.1"
+                preferred ?: fallback ?: "127.0.0.1"
             }
         } catch (e: Exception) { "127.0.0.1" }
     }
@@ -532,3 +603,36 @@ private fun Int.toNetworkUShort(): UShort =
 
 private fun Int.toBigEndian(): UInt = this.toUInt()
 private fun UInt.toBigEndian(): UInt = this
+
+/** 把 errno 转成可读字符串，用于日志与异常信息 */
+private fun errnoMessage(err: Int = errno): String = strerror(err)?.toKString() ?: "errno=$err"
+
+/**
+ * iOS 日志：同时写 stdout（模拟器 console 可见）与 NSLog（系统日志，真机需通过 idevicesyslog 查看）。
+ * 真机上 stdout 是块缓冲且不落系统日志，仅靠 println 无法在非调试器场景看到输出。
+ *
+ * 注意：不能写成 NSLog("%@", message)。K/N 调用 C 可变参数函数时，arm64 真机上格式实参的
+ * 传递与 ObjC 对象不兼容，NSLog 会把 %@ 当非法对象指针解析导致 SIGSEGV（崩溃在 objc_opt_respondsToSelector，
+ * 模拟器 x86_64 上不暴露）。这里只传单参数格式串，并把消息里的 % 转义为 %%，避免被当作格式符。
+ */
+private fun iosLog(message: String) {
+    println(message)
+    NSLog(message.replace("%", "%%"))
+}
+
+/** 循环发送直到 length 字节全部写入或出错（send 可能只写入一部分） */
+private fun sendAll(fd: Int, data: ByteArray, start: Int = 0, length: Int = data.size - start) {
+    var sent = 0
+    data.usePinned { pinned ->
+        while (sent < length) {
+            val n = send(fd, pinned.addressOf(start + sent), (length - sent).toULong(), 0)
+            if (n < 0) {
+                val err = errno
+                if (err == EINTR) continue
+                throw Exception("发送失败（${errnoMessage(err)}）")
+            }
+            if (n == 0L) throw Exception("发送失败：连接已关闭")
+            sent += n.toInt()
+        }
+    }
+}

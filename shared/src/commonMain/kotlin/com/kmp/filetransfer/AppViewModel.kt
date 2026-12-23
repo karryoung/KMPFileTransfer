@@ -8,6 +8,7 @@ import com.kmp.filetransfer.model.TransferState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -94,8 +95,9 @@ class AppViewModel : ViewModel() {
             try {
                 server.start()
             } catch (e: Exception) {
+                println("[KMPFileTransfer] 文件服务器启动失败: ${e.message}")
                 _serverRunning.value = false
-                _statusMessage.value = "服务器启动失败: ${e.message}"
+                _statusMessage.value = "服务器启动失败: ${e.message ?: "未知错误"}"
             }
         }
     }
@@ -112,18 +114,19 @@ class AppViewModel : ViewModel() {
             localPort = 9527,
             onPeerDiscovered = { peer ->
                 // 添加新发现的设备（去重）
-                val currentList = _discoveredPeers.value.toMutableList()
-                val existingIndex = currentList.indexOfFirst { it.id == peer.id }
-                if (existingIndex >= 0) {
-                    currentList[existingIndex] = peer
-                } else {
-                    currentList.add(peer)
+                // 注意：回调来自发现线程，必须用 update 原子更新，避免读-改-写并发丢更新
+                _discoveredPeers.update { currentList ->
+                    val existingIndex = currentList.indexOfFirst { it.id == peer.id }
+                    if (existingIndex >= 0) {
+                        currentList.toMutableList().also { it[existingIndex] = peer }
+                    } else {
+                        currentList + peer
+                    }
                 }
-                _discoveredPeers.value = currentList
             },
             onPeerLost = { peer ->
                 // 移除离线设备
-                _discoveredPeers.value = _discoveredPeers.value.filter { it.id != peer.id }
+                _discoveredPeers.update { current -> current.filter { it.id != peer.id } }
             }
         )
 
@@ -228,18 +231,22 @@ class AppViewModel : ViewModel() {
      * 将接收到的文件添加到列表，并按创建时间排序（图片优先）
      */
     private fun onFileReceived(file: TransferFile) {
-        // 同名文件重传时按路径去重，避免列表中重复出现
-        val currentFiles = _receivedFiles.value.filterNot { it.path == file.path }.toMutableList()
-        currentFiles.add(file)
+        // 同名文件重传时按路径去重，避免列表中重复出现。
+        // 注意：iOS 端 FileServer 每个连接一个线程，onFileReceived 可能并发回调，
+        // 必须用 update 原子更新，否则读-改-写竞态会丢失同时到达的文件。
+        _receivedFiles.update { current ->
+            val currentFiles = current.filterNot { it.path == file.path }.toMutableList()
+            currentFiles.add(file)
 
-        // 排序规则：
-        // 1. 图片文件按创建时间降序排列（最新的在前）
-        // 2. 非图片文件按创建时间降序排列
-        // 3. 图片文件排在非图片文件前面
-        _receivedFiles.value = currentFiles.sortedWith(
-            compareByDescending<TransferFile> { it.isImage }
-                .thenByDescending { it.createdAt }
-        )
+            // 排序规则：
+            // 1. 图片文件按创建时间降序排列（最新的在前）
+            // 2. 非图片文件按创建时间降序排列
+            // 3. 图片文件排在非图片文件前面
+            currentFiles.sortedWith(
+                compareByDescending<TransferFile> { it.isImage }
+                    .thenByDescending { it.createdAt }
+            )
+        }
 
         _statusMessage.value = "收到文件: ${file.name}"
     }

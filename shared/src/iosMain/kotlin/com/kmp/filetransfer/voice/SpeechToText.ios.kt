@@ -4,6 +4,7 @@ package com.kmp.filetransfer.voice
 
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioEngine
@@ -14,6 +15,7 @@ import platform.AVFAudio.AVAudioSessionRecordPermissionGranted
 // setActive 在 AVFAudio 中映射为 category 扩展函数，必须显式导入
 import platform.AVFAudio.setActive
 import platform.Foundation.NSLocale
+import platform.Foundation.localeIdentifier
 import platform.Speech.SFSpeechAudioBufferRecognitionRequest
 import platform.Speech.SFSpeechRecognitionResult
 import platform.Speech.SFSpeechRecognitionTask
@@ -37,18 +39,31 @@ private class IosSpeechToText : SpeechToText {
 
     override val isSupported: Boolean
         get() = runCatching {
-            val recognizer = SFSpeechRecognizer(locale = NSLocale(localeIdentifier = "zh-CN"))
-            recognizer != null && recognizer.available
+            // 与 Android 对齐：只要系统语音框架支持中文识别就显示语音按钮。
+            // 不能用 recognizer.available 判断：首次尚未授权 / 无网络时它为 false，
+            // 会导致按钮被隐藏、用户根本没有机会触发系统授权弹窗。
+            // 真正的可用性检查放在 listenAndTranscribe 授权之后。
+            SFSpeechRecognizer.supportedLocales().any { locale ->
+                (locale as? NSLocale)?.localeIdentifier?.startsWith("zh") == true
+            }
         }.getOrDefault(false)
 
     override suspend fun listenAndTranscribe(lang: String): String = withContext(Dispatchers.Main) {
+        // 先申请权限：未授权时 recognizer.available 可能为 false，必须先授权再判断可用性
+        ensureSpeechAuthorization()
+        ensureRecordPermission()
+
         val recognizer = SFSpeechRecognizer(locale = NSLocale(localeIdentifier = lang))
             ?: throw SpeechToTextException("系统语音识别不可用")
+        // 刚授权后 available 可能稍有延迟才变为 true，最多等待约 1.5 秒
+        var waited = 0
+        while (!recognizer.available && waited < 6) {
+            delay(250)
+            waited++
+        }
         if (!recognizer.available) {
             throw SpeechToTextException("语音识别暂不可用（可能无网络且未下载离线模型）")
         }
-        ensureSpeechAuthorization()
-        ensureRecordPermission()
 
         suspendCancellableCoroutine { cont ->
             val session = AVAudioSession.sharedInstance()

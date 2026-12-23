@@ -37,9 +37,15 @@ kotlin {
     }
 
     // iOS 目标 - arm64 用于真机，x64 用于模拟器
-    iosX64()
+    iosX64 {
+        // Intel Mac 的模拟器运行 x86_64，iosX64Test 在此机器上执行
+        testRuns["test"].deviceId = "iPhone 15"
+    }
     iosArm64()
-    iosSimulatorArm64()
+    iosSimulatorArm64 {
+        // 模拟器运行时测试（iosTest：ImageInfoIosTest / SpeechToTextIosTest）指定执行设备
+        testRuns["test"].deviceId = "iPhone 15"
+    }
 
     // Desktop (JVM) 目标
     jvm("desktop")
@@ -119,6 +125,18 @@ kotlin {
         val iosX64Main by getting { dependsOn(iosMain) }
         val iosArm64Main by getting { dependsOn(iosMain) }
         val iosSimulatorArm64Main by getting { dependsOn(iosMain) }
+
+        // ========== iOS 运行时测试源集（ImageInfo/CoreImage、语音支持性等，在模拟器执行） ==========
+        // 注意：Intel Mac 上 KGP 会禁用 iosSimulatorArm64Test，实际执行的是 iosX64Test；
+        // Apple Silicon 上执行 iosSimulatorArm64Test。两者共用 iosTest 源集。
+        val iosTest by creating {
+            dependencies {
+                implementation(kotlin("test"))
+            }
+        }
+        val iosX64Test by getting { dependsOn(iosTest) }
+        val iosArm64Test by getting { dependsOn(iosTest) }
+        val iosSimulatorArm64Test by getting { dependsOn(iosTest) }
 
         // ========== Desktop 源集 ==========
         val desktopMain by getting {

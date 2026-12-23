@@ -167,7 +167,9 @@ fun AgentScreen(viewModel: AgentViewModel, onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .padding(padding)
-                .fillMaxSize(),
+                .fillMaxSize()
+                // 仅 iOS 生效：键盘弹出时在底部预留键盘高度（Android adjustResize / Desktop 为 no-op）
+                .platformImePadding(padding),
         ) {
             if (!config.isConfigured) {
                 Surface(
