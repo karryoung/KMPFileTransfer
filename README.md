@@ -49,6 +49,37 @@ UDP 端口 9528 (设备发现):
 
 ---
 
+## 克隆后环境准备
+
+### 1. JDK 17+（推荐 21）
+
+```bash
+java -version   # 必须 >= 17
+```
+
+- **命令行构建**：Gradle 使用 `JAVA_HOME` 或 `PATH` 上的 `java`。
+- **Android Studio**：`Settings → Build Tools → Gradle → Gradle JDK` 选择本机的 JDK 17/21。
+- `gradle.properties` 中**不要写死 `org.gradle.java.home` 绝对路径**：该路径只在原作者机器上存在，别人 clone 后 Gradle 会直接启动失败。需要固定本机 JDK 时，请用上面两种方式之一（IDE 设置保存在被忽略的 `.idea/` 中，不会污染仓库）。
+
+### 2. Android SDK
+
+用 Android Studio 打开项目会自动生成 `local.properties`（`sdk.dir=...`，已被 `.gitignore` 忽略）。纯命令行构建需自行创建该文件，或设置 `ANDROID_HOME` 环境变量。
+
+### 3. iOS（仅 macOS）
+
+- Xcode 15+；先执行 `./gradlew :shared:linkDebugFrameworkIosSimulatorArm64`（真机用 `linkDebugFrameworkIosArm64`）。
+- iOS 运行时测试在 `shared/build.gradle.kts` 中指定了 `testRuns["test"].deviceId = "iPhone 15"`：本机若没有该机型模拟器，请先创建同名模拟器，或把 `deviceId` 改成你已有的机型。
+- Intel Mac 执行 `:shared:iosX64Test`，Apple Silicon 执行 `:shared:iosSimulatorArm64Test`（两者共用 `iosTest` 源集）。
+
+### 4. 提交前自检
+
+```bash
+./gradlew :shared:desktopTest :shared:compileDebugKotlinAndroid \
+          :shared:compileKotlinIosArm64 :shared:compileKotlinIosSimulatorArm64
+```
+
+---
+
 ## 各平台运行指南
 
 ### Android 平台
